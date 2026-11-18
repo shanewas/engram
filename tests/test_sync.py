@@ -329,6 +329,104 @@ class TestContract(Base):
         self.assertIn('consolidat', '\n'.join(out))
 
 
+class TestScan(unittest.TestCase):
+    def scan(self, *lines):
+        from engram_sync.sync import scan_secrets
+        return scan_secrets('\n'.join('+ ' + l for l in lines))
+
+    def test_current_token_formats_flagged(self):
+        cases = [
+            'aws_access_key_id = ASIAIOSFODNN7EXAMPLE',
+            'tok = github_pat_' + 'aB1_' * 10,
+            'key = sk-proj-' + 'xY9' * 16,
+            'stripe = sk_live_' + 'aB3d' * 6,
+            'stripe = rk_test_' + 'aB3d' * 6,
+            'sg = SG.' + 'aB' * 11 + '.' + 'cD' * 21 + 'e',
+            'twilio = SK' + 'ab12' * 8,
+            'seed: SUABCDEFGHIJKLMNOPQRSTUVWXYZ234567ABCDEFGHIJKLMNOPQRSTUV',
+            'db = postgres://engramuser:Sup3rSecretPass@db.internal:5432/engram',
+            'Authorization: Bearer abc123def456ghi789jkl012mno345pqr678',
+        ]
+        for line in cases:
+            with self.subTest(line=line[:28]):
+                self.assertTrue(self.scan(line), line)
+
+    def test_generic_shapes_flagged(self):
+        cases = [
+            '{"password": "SixteenCharPass1"}',
+            '{"api_key": "abcdefghijklmnop1234"}',
+            'password=Ab1!xyz9',
+            'password = correct horse battery staple',
+            'DB_PASS=Sup3rSecretPass1',
+            'private_key: MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKg=',
+            'config: U2VjcmV0VmFsdWUxMjM0NTY3ODkwQUJD',
+        ]
+        for line in cases:
+            with self.subTest(line=line[:28]):
+                self.assertTrue(self.scan(line), line)
+
+    def test_wrapped_value_flagged(self):
+        self.assertTrue(self.scan('token: abcdefgh', 'ijklmnop9999'))
+
+    def test_public_shapes_not_flagged(self):
+        cases = [
+            'proxy = http://username:password@proxyhost:port',
+            'fingerprint SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU',
+            '{"signing_pubkey": "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789ABCD"}',
+            'Regression pass: the whole suite passed again today',
+            '- an ordinary memory fact with no credentials in it',
+        ]
+        for line in cases:
+            with self.subTest(line=line[:28]):
+                self.assertEqual(self.scan(line), [], line)
+
+    def test_marker_line_exempt_and_counted(self):
+        from engram_sync.sync import count_marked_lines, scan_secrets
+        diff = '+ password=<redacted> <!-- engram:not-a-secret -->\n+ - a fact\n'
+        self.assertEqual(scan_secrets(diff), [])
+        self.assertEqual(count_marked_lines(diff), 1)
+
+
+class TestTrustWatch(Base):
+    def manual_push(self, repo, path, text, subject):
+        write(repo / path, text)
+        git(repo, 'add', '-A')
+        git(repo, 'commit', '-q', '-m', subject)
+        git(repo, 'push', '-q')
+
+    def test_registry_change_on_pull_alerts(self):
+        self.manual_push(self.b, 'agents/registry.json', '{"agents": []}\n', 'enroll new agent')
+        out = self.sync(self.a, 'pull')
+        self.assertIn('trust watch', out)
+        alert = (self.a / 'ALERT.md').read_text(encoding='utf-8')
+        self.assertIn('agents/registry.json', alert)
+        self.assertIn('enroll new agent', alert)
+
+    def test_sync_paths_change_on_pull_alerts(self):
+        self.manual_push(self.b, '.engram/sync-paths.conf', 'index.md\n', 'widen allowlist')
+        self.sync(self.a, 'pull')
+        self.assertIn('.engram/sync-paths.conf', (self.a / 'ALERT.md').read_text(encoding='utf-8'))
+
+    def test_manual_nodes_change_on_pull_alerts(self):
+        self.manual_push(self.b, 'nodes/beta.json', '{"host": "beta"}\n', 'swap node key')
+        self.sync(self.a, 'pull')
+        self.assertIn('nodes/beta.json', (self.a / 'ALERT.md').read_text(encoding='utf-8'))
+
+    def test_sync_heartbeat_nodes_change_stays_quiet(self):
+        write(self.b / 'inbox' / 'h.md', '- x\n')
+        self.sync(self.b, 'push', host='beta')
+        self.sync(self.a, 'pull')
+        self.assertFalse((self.a / 'ALERT.md').exists())
+
+
+class TestMarkerReport(Base):
+    def test_marked_lines_reported_on_push(self):
+        write(self.a / 'inbox' / 'm.md', '- token: cfat_REDACTEDREDACTED <!-- engram:not-a-secret -->\n')
+        out = self.sync(self.a, 'push')
+        self.assertIn('skipped 1 line(s) marked engram:not-a-secret', out)
+        self.assertIn('inbox/m.md', self.origin_files())
+
+
 class TestStatus(Base):
     def test_status_flags_stale_outdated_and_conflict(self):
         from engram_sync import cli
