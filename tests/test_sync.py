@@ -237,9 +237,24 @@ class TestContract(Base):
         self.assertIn('inbox/d.md', self.origin_files())
 
     def test_remote_guard_keeps_core_sshcommand(self):
-        git(self.a, 'config', 'core.sshCommand', 'myssh -i key')
-        git(self.a, 'config', 'alias.showssh', '!echo "$GIT_SSH_COMMAND|$GIT_TERMINAL_PROMPT|$GCM_INTERACTIVE"')
-        rc, out = Sync(self.a).git('showssh', remote=True)
+        # Repo-local config must not carry executable settings: hardened
+        # git wrappers strip alias.* and core.sshCommand from .git/config
+        # before git runs, because a repository must not select code to
+        # execute. Pass both as caller-supplied config instead — the alias
+        # via -c, core.sshCommand via the GIT_CONFIG_* environment, which
+        # Sync.git reads back through `git config --get`. The assertion
+        # (remote env built from the configured ssh command) is unchanged.
+        # The warm-up call lets a wrapper scrub the clone's repo config
+        # (core.autocrlf, set by ident()) before the measured call, so its
+        # one-time notice cannot land in the captured output.
+        git(self.a, 'rev-parse', '--git-dir')
+        env = {'GIT_CONFIG_COUNT': '1',
+               'GIT_CONFIG_KEY_0': 'core.sshCommand',
+               'GIT_CONFIG_VALUE_0': 'myssh -i key'}
+        with unittest.mock.patch.dict(os.environ, env):
+            rc, out = Sync(self.a).git(
+                '-c', 'alias.showssh=!echo "$GIT_SSH_COMMAND|$GIT_TERMINAL_PROMPT|$GCM_INTERACTIVE"',
+                'showssh', remote=True)
         self.assertEqual(out.strip(), 'myssh -i key -o BatchMode=yes -o ConnectTimeout=10|0|never')
 
     def test_conflict_self_heal_aborts_leftover_rebase(self):
