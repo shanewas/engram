@@ -24,16 +24,67 @@ MARKER = 'engram:not-a-secret'
 NO_WINDOW = 0x08000000 if os.name == 'nt' else 0
 
 SECRET_PATTERNS = [
-    (re.compile(r'AKIA[0-9A-Z]{16}'), 'AWS access key'),
+    (re.compile(r'(?:AKIA|ASIA)[0-9A-Z]{16}'), 'AWS access key'),
     (re.compile(r'gh[pousr]_[A-Za-z0-9]{36}'), 'GitHub token'),
-    (re.compile(r'xox[baprs]-[A-Za-z0-9-]{10,}'), 'Slack token'),
+    (re.compile(r'github_pat_[A-Za-z0-9_]{20,}'), 'GitHub fine-grained PAT'),
+    (re.compile(r'xox[baprse]-[A-Za-z0-9.-]{10,}|xoxe\.[A-Za-z0-9.-]{10,}'), 'Slack token'),
+    (re.compile(r'sk-proj-[A-Za-z0-9_-]{20,}'), 'OpenAI project key'),
     (re.compile(r'sk-[A-Za-z0-9]{20,}'), 'OpenAI-style key'),
     (re.compile(r'sk-ant-[A-Za-z0-9_-]{20,}'), 'Anthropic key'),
+    (re.compile(r'[sr]k_(?:live|test)_[A-Za-z0-9]{16,}'), 'Stripe secret key'),
+    (re.compile(r'\bSK[0-9a-fA-F]{32}\b'), 'Twilio API key'),
+    (re.compile(r'SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}'), 'SendGrid API key'),
+    # Real nkey seeds are S + type letter + 56 base32 chars; 50+ also catches
+    # a seed that lost a few characters to a bad copy/paste.
+    (re.compile(r'\bS[AOU][A-Z2-7]{50,}\b'), 'NATS nkey seed'),
     (re.compile(r'AIza[0-9A-Za-z_-]{35}'), 'Google API key'),
     (re.compile(r'-----BEGIN [A-Z ]*PRIVATE KEY-----'), 'private key block'),
     (re.compile(r'eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.'), 'JWT'),
-    (re.compile(r'(?i)(password|passwd|secret|token|api[_-]?key)\s*[:=]\s*\S{12,}'), 'generic credential-like string'),
+    # The lookahead exempts the textbook placeholder (username:password@).
+    (re.compile(r'[a-zA-Z][a-zA-Z0-9+.-]*://(?!(?:username|user):(?:password|pass)@)'
+                r'[^\s/:@]{1,64}:[^\s/@]{4,}@'), 'URL with embedded password'),
+    (re.compile(r'(?i)\bBearer\s+[A-Za-z0-9._~+/-]{12,}={0,2}'), 'Bearer token'),
+    # Password-family values are caught from 8 chars (short real passwords);
+    # the wider keyword set keeps the 12-char floor, because words like
+    # "token" also name ordinary variables in code and prose.
+    (re.compile(r'(?i)(?:password|passwd|passphrase)\s*["\']?\s*[:=]\s*["\']?\S{8,}'),
+     'generic credential-like string'),
+    (re.compile(r'(?i)(?:secret|token|api[_-]?key|apikey|auth[_-]?token|private[_-]?key|bearer)'
+                r'\s*["\']?\s*[:=]\s*["\']?\S{12,}'), 'generic credential-like string'),
+    # Short keywords (pass, pwd) only count in env/JSON assignment shapes:
+    # as bare words they are ordinary English ("regression pass: ...").
+    (re.compile(r'(?i)(?:["\']?(?:[A-Za-z0-9]+_)?(?:pass|pwd)["\']?\s*=\s*["\']?\S{8,}'
+                r'|["\'](?:pass|pwd)["\']\s*:\s*["\']\S{8,})'), 'generic credential-like string'),
+    # A passphrase is a whole value of plain lowercase words and nothing
+    # else; prose about passwords contains punctuation or capitals.
+    (re.compile(r'(?i)(?:password|passwd|passphrase|pwd)\s*["\']?\s*[:=]\s*["\']?'
+                r'(?:[a-z]{3,} ){2,4}[a-z]{3,}["\']?\s*$', re.M), 'generic passphrase-like string'),
 ]
+
+# A long base64 blob assigned as a value, with the shapes that are public
+# by design filtered out in _base64_blob_hit: SSH key fingerprints (they
+# follow "SHA256:"), public keys, file content embedded as base64, hex
+# digests, and anything containing "/" (URL and file paths).
+_BASE64_TOKEN = re.compile(r'(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{32,64}={0,2}(?![A-Za-z0-9+/=])')
+_BASE64_PUBLIC = re.compile(r'(?i)pubkey|public[_-]?key|fingerprint|contentbase64')
+
+
+def _base64_blob_hit(line):
+    if _BASE64_PUBLIC.search(line):
+        return False
+    for m in _BASE64_TOKEN.finditer(line):
+        tok = m.group(0).rstrip('=')
+        if '/' in tok or re.fullmatch(r'[0-9a-fA-F]+', tok):
+            continue
+        if not (re.search(r'[A-Z]', tok) and re.search(r'[a-z]', tok)
+                and re.search(r'[0-9]', tok)):
+            continue
+        before = line[:m.start()].rstrip(' \t"\'')
+        if 'SHA256' in before.upper()[-12:]:
+            continue
+        if before and before[-1] in ':=':
+            return True
+    return False
 
 NOT_CONNECTED = """[engram] NOT CONNECTED: this memory repo has no 'origin' remote, so nothing
 syncs to or from your other machines. Facts saved here stay on this machine
@@ -69,11 +120,44 @@ def load_allowlist(repo):
     return out or list(DEFAULT_ALLOW)
 
 
+def _added_lines(diff_text):
+    """(kept, marked) added lines of a diff; marked lines carry MARKER."""
+    kept, marked = [], 0
+    for l in diff_text.splitlines():
+        if l.startswith('+') and not l.startswith('+++'):
+            if MARKER in l:
+                marked += 1
+            else:
+                kept.append(l)
+    return kept, marked
+
+
+def count_marked_lines(diff_text):
+    """How many added lines the scan skipped because of the marker (F2)."""
+    return _added_lines(diff_text)[1]
+
+
 def scan_secrets(diff_text):
-    added = [l for l in diff_text.splitlines()
-             if l.startswith('+') and not l.startswith('+++') and MARKER not in l]
+    added, _ = _added_lines(diff_text)
     blob = '\n'.join(added)
-    return [label for rx, label in SECRET_PATTERNS if rx.search(blob)]
+    hits = []
+    for rx, label in SECRET_PATTERNS:
+        if rx.search(blob) and label not in hits:
+            hits.append(label)
+    # A value wrapped across two diff lines matches neither line alone;
+    # scan each pair of consecutive short added lines joined together.
+    stripped = [l[1:].strip() for l in added]
+    for a, b in zip(stripped, stripped[1:]):
+        if len(a) > 200 or len(b) > 200:
+            continue
+        pair = a + b
+        for rx, label in SECRET_PATTERNS:
+            if label != 'generic passphrase-like string' \
+                    and rx.search(pair) and label not in hits:
+                hits.append(label)
+    if 'long base64 blob' not in hits and any(_base64_blob_hit(l) for l in added):
+        hits.append('long base64 blob')
+    return hits
 
 
 class Sync:
@@ -84,6 +168,7 @@ class Sync:
         self.refresh_skills = refresh_skills
         self.node_info = node_info
         self.host = host_name()
+        self.last_marked_lines = 0
         self.alert = self.repo / 'ALERT.md'
         self.lock = self.git_dir / 'engram-sync.lock'
         self.lock_ours = False
@@ -256,7 +341,68 @@ class Sync:
         if rc != 0:
             self.escalate('pull: draining %s unpushed commit(s) failed: %s' % (ahead.strip(), out.strip()[:200]))
 
+    # --- trust watch (F4) ---------------------------------------------------
+    # agents/registry.json is the link trust root and .engram/sync-paths.conf
+    # bounds what auto-syncs; both change only by manual commit, so any
+    # change arriving on pull is worth a human look. nodes/ changes on
+    # nearly every pull (heartbeats), so only changes carried by a
+    # non-sync commit count there.
+    TRUST_FILES = ('agents/registry.json', '.engram/sync-paths.conf')
+
+    def head_sha(self):
+        rc, out = self.git('rev-parse', 'HEAD')
+        return out.strip() if rc == 0 else ''
+
+    def trust_changes(self, old_head):
+        """Watched-path changes between old_head and HEAD, as report lines."""
+        new_head = self.head_sha()
+        if not old_head or not new_head or old_head == new_head:
+            return []
+        rng = '%s..%s' % (old_head, new_head)
+        lines = []
+        for path in self.TRUST_FILES:
+            _, changed = self.git('diff', '--name-only', old_head, new_head, '--', path)
+            if changed.strip():
+                _, log = self.git('log', '--format=%s', rng, '--', path)
+                subject = log.strip().splitlines()[0] if log.strip() else '(no commit)'
+                lines.append('%s changed in "%s"' % (path, subject))
+        _, log = self.git('log', '--format=%H %s', rng, '--', NODES)
+        for entry in log.strip().splitlines():
+            if not entry.strip():
+                continue
+            sha, _, subject = entry.partition(' ')
+            if subject.startswith('sync('):
+                continue
+            _, changed = self.git('diff-tree', '--no-commit-id', '--name-only',
+                                   '-r', sha, '--', NODES)
+            for path in changed.strip().splitlines():
+                if path.strip():
+                    lines.append('%s changed in "%s"' % (path.strip(), subject))
+        return lines
+
+    def write_trust_alert(self, changes):
+        self.alert.write_text(
+            '# Engram sync ALERT\n\n'
+            '**A trust-setting file changed in memory you just pulled.**\n'
+            'Nothing is broken and nothing was blocked — but the agent\n'
+            'registry decides whose signatures this machine trusts, and\n'
+            'the sync allowlist decides what syncs, so check that you\n'
+            'recognise this change before agents act on it.\n\n'
+            'Details (for the fix):\n\n- node: %s\n- time: %s\n'
+            '- reason: trust watch on pull\n\nChanges:\n%s\n\n'
+            'If you recognise the change, delete this file. If not, say\n'
+            '"consolidate memory" and investigate before the next sync.\n'
+            % (self.host, iso_now(), '\n'.join('- ' + c for c in changes)),
+            encoding='utf-8')
+
+    def check_trust(self, old_head):
+        changes = self.trust_changes(old_head)
+        if changes:
+            self.write_trust_alert(changes)
+            self.out('[engram] trust watch: %s' % '; '.join(changes))
+
     def do_pull(self):
+        old_head = self.head_sha()
         res = self.pull_rebase()
         if res == 0:
             if self.refresh_skills:
@@ -264,6 +410,7 @@ class Sync:
             self.clear_alert()
             self.set_state(True)
             self.drain()
+            self.check_trust(old_head)
             self.consolidate_nudge()
         elif res == 1:
             self.escalate('pull: rebase onto origin/main conflicted')
@@ -294,6 +441,7 @@ class Sync:
         path.write_text(json.dumps(info, indent=2, sort_keys=True) + '\n', encoding='utf-8')
 
     def do_push(self):
+        old_head = self.head_sha()
         try:
             self.heartbeat()
         except OSError as e:
@@ -309,6 +457,10 @@ class Sync:
             self.git('add', '-A', '--', heartbeat_path)
             staged.append(heartbeat_path)
         _, diff = self.git('diff', '--cached', '-U0', '--text', '--', *staged) if staged else (0, '')
+        self.last_marked_lines = count_marked_lines(diff)
+        if self.last_marked_lines:
+            self.out('[engram] secret scan skipped %d line(s) marked %s'
+                     % (self.last_marked_lines, MARKER))
         hits = scan_secrets(diff)
         if hits:
             self.git('reset', '-q', '--', *staged)
@@ -334,6 +486,7 @@ class Sync:
             return
         self.clear_alert()
         self.set_state(True)
+        self.check_trust(old_head)
 
     def run(self, mode):
         if not self.git_dir.is_dir():

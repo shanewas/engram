@@ -103,20 +103,36 @@ Harness skill roots **must contain real directories, not symlinks/junctions** �
 Case-sensitive unless noted. Scan added lines only.
 
 ```
-AKIA[0-9A-Z]{16}                          AWS access key
+(AKIA|ASIA)[0-9A-Z]{16}                   AWS access key (incl. temporary ASIA)
 gh[pousr]_[A-Za-z0-9]{36}                 GitHub token
-xox[baprs]-[A-Za-z0-9-]{10,}              Slack token
+github_pat_[A-Za-z0-9_]{20,}              GitHub fine-grained PAT
+xox[baprse]-[A-Za-z0-9.-]{10,}            Slack token (incl. xoxe.)
+sk-proj-[A-Za-z0-9_-]{20,}                OpenAI project key
 sk-[A-Za-z0-9]{20,}                       OpenAI-style key
 sk-ant-[A-Za-z0-9_-]{20,}                 Anthropic key
+[sr]k_(live|test)_[A-Za-z0-9]{16,}        Stripe secret key
+SK[0-9a-fA-F]{32}                         Twilio API key
+SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}  SendGrid API key
+S[AOU][A-Z2-7]{50,}                       NATS nkey seed (canonical length 56 after the type letter; 50+ catches a damaged copy)
 AIza[0-9A-Za-z_-]{35}                     Google API key
 -----BEGIN [A-Z ]*PRIVATE KEY-----        private key
 eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.  JWT
-(?i)(password|passwd|secret|token|api[_-]?key)\s*[:=]\s*\S{12,}   generic
+scheme://user:pass@host                   URL with embedded password (textbook username:password@ placeholder exempt)
+(?i)Bearer\s+\S{12,}                      Bearer token
+(?i)(password|passwd|passphrase)\s*"?\s*[:=]\s*"?\S{8,}    generic, password family
+(?i)(secret|token|api[_-]?key|apikey|auth[_-]?token|private[_-]?key|bearer)\s*"?\s*[:=]\s*"?\S{12,}   generic
+(?i)(pass|pwd) in env (DB_PASS=) or JSON ("pwd":) assignment shape only   generic, short keywords
+(?i)(password|passwd|passphrase|pwd)[:=] a whole value of plain lowercase words   passphrase
+long base64 blob assigned as a value (public shapes excluded: SHA256: fingerprints, public keys, embedded file content, hex digests, paths/URLs)   generic
 ```
+
+Generic patterns allow one optional quote between keyword and colon and before the value, so JSON (`{"api_key": "..."}`) is covered. A credential value wrapped across two diff lines is caught by also scanning each pair of consecutive short added lines joined together.
 
 The allowlist bounds *which files* sync; the scan catches a secret pasted *into* an allowed `.md`. Both are needed.
 
-**False-positive escape hatch:** an added line containing the literal marker `engram:not-a-secret` (conventionally as `<!-- engram:not-a-secret -->`) is excluded from the scan. This is the ONLY sanctioned way past a false positive — e.g. already-redacted text like `token: cfat_[REDACTED]` that still matches the generic pattern. The secret ALERT must name the marker so the operator (usually the model) marks the line instead of learning to bypass the scan; committing around the scan manually is forbidden.
+**False-positive escape hatch:** an added line containing the literal marker `engram:not-a-secret` (conventionally as `<!-- engram:not-a-secret -->`) is excluded from the scan. This is the ONLY sanctioned way past a false positive — e.g. already-redacted text like `token: cfat_[REDACTED]` that still matches the generic pattern. The secret ALERT must name the marker so the operator (usually the model) marks the line instead of learning to bypass the scan; committing around the scan manually is forbidden. Marker use stays visible: every push whose staged diff contains marked lines prints how many lines the scan skipped because of the marker.
+
+**Trust watch:** a successful pull (or the pull inside a push) compares the pre-pull HEAD with the new HEAD. Any change to `agents/registry.json` or `.engram/sync-paths.conf`, and any `nodes/` change carried by a commit whose subject does not start with `sync(`, writes a trust ALERT.md naming the paths and commit subjects. Heartbeat-only `nodes/` changes from sync commits do not alert.
 
 ## 8. Hook wiring
 
