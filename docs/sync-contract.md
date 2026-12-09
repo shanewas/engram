@@ -98,6 +98,8 @@ Rationale: the failure is routed to the operator, and the operator is the model.
 
 Harness skill roots **must contain real directories, not symlinks/junctions** — skill discovery does not follow them. `engram connect` copies the bundled skills plus the memory repo's own `skills/*/` into each connected harness; every successful `pull` re-copies them, so a skill edited on one machine reaches every harness on the others. A copied dir carries a `.engram-sync` marker file; a same-named dir without the marker belongs to the user and is never replaced.
 
+DSH is the exception: its `~/.dsh/skills` root takes precedence over a curated `~/.agents/skills`, so copying the repo's whole skills tree there by default would shadow that curated set. `engram connect dsh` therefore installs the bundled skills only; the repo's own skills are copied only with `--repo-skills`, which is remembered for later refreshes (marker `.engram-repo-skills` in `~/.dsh`). A default connect removes repo skills an earlier opt-in copied, and both modes print every skill copied with its destination — or state that repo skills were not copied and name the flag.
+
 ## 7. Secret scan patterns
 
 Case-sensitive unless noted. Scan added lines only.

@@ -120,7 +120,8 @@ def cmd_connect(a):
     for h in hids:
         try:
             harnesses.connect(h, a.repo, out=say, adopt=getattr(a, 'adopt', False),
-                              skills_only=getattr(a, 'skills_only', False))
+                              skills_only=getattr(a, 'skills_only', False),
+                              repo_skills=True if getattr(a, 'repo_skills', False) else None)
         except ValueError as e:
             # a malformed settings file is the user's, not ours: report, keep going
             say('[engram] %s not connected: %s' % (harnesses.registry()[h]['name'], e))
@@ -339,6 +340,8 @@ def main(argv=None):
                            help='replace existing skill dirs of the same name that engram-sync did not create')
             s.add_argument('--skills-only', action='store_true',
                            help='copy skills only; leave instruction files and hooks alone (e.g. when dotfiles manage them)')
+            s.add_argument('--repo-skills', action='store_true',
+                           help="also copy the memory repo's own skills/ tree (off by default for DSH)")
         s.set_defaults(fn=fn)
 
     s = sub.add_parser('schedule', help='turn the 30-min background sync on or off')

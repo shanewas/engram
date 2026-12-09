@@ -26,7 +26,7 @@ Run `engram doctor` to check this machine is wired up, and `engram status` to se
 | Muse | `~/.config/muse/skills` | reads `~/.claude/CLAUDE.md` | background sync |
 | DSH (DeepSeek Harness) | `~/.dsh/skills` | `~/.dsh/AGENTS.md` | background sync (no session hooks yet) |
 
-Three skills ship with the package: `engram` (operate sync), `engram-remember` (save a fact to the right file) and `engram-consolidate` (weekly cleanup, conflict repair). Put your own skills in `skills/<name>/SKILL.md` (or `.claude/skills/<name>/SKILL.md`) inside the memory repo and every connected agent on every machine gets them on the next pull.
+Three skills ship with the package: `engram` (operate sync), `engram-remember` (save a fact to the right file) and `engram-consolidate` (weekly cleanup, conflict repair). Put your own skills in `skills/<name>/SKILL.md` (or `.claude/skills/<name>/SKILL.md`) inside the memory repo and every connected agent on every machine gets them on the next pull — except DSH, which gets only the bundled skills unless you ask with `engram connect dsh --repo-skills` (its `~/.dsh/skills` would otherwise shadow the curated `~/.agents/skills`).
 
 Instructions go between `<!-- engram-sync:begin -->` and `<!-- engram-sync:end -->` markers. Your own text around the markers is never touched. A skill folder you created yourself is never overwritten, even if it has the same name as one of engram's, unless you run `engram connect --adopt`. `engram disconnect` removes exactly what `connect` added.
 
@@ -36,7 +36,7 @@ Instructions go between `<!-- engram-sync:begin -->` and `<!-- engram-sync:end -
 |---|---|
 | `engram init <repo>` | clone or seed the memory repo, connect agents, schedule sync |
 | `engram sync pull` / `push` | sync now; always exits 0 so it can never break an agent session |
-| `engram connect [agent …]` | connect all detected agents, or the named ones (`claude codex opencode antigravity muse dsh`). `--adopt` takes over existing skill folders of the same name; `--skills-only` leaves instruction files and hooks to another tool such as a dotfiles manager |
+| `engram connect [agent …]` | connect all detected agents, or the named ones (`claude codex opencode antigravity muse dsh`). `--adopt` takes over existing skill folders of the same name; `--skills-only` leaves instruction files and hooks to another tool such as a dotfiles manager; `--repo-skills` also copies the memory repo's own `skills/` tree (DSH only needs it — off by default there) |
 | `engram disconnect [agent …]` | undo `connect` |
 | `engram schedule on` / `off` | the 30-minute background push |
 | `engram doctor` | health check: repo, remote, last sync, schedule, agents |

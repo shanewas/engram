@@ -192,6 +192,54 @@ class HarnessTests(unittest.TestCase):
         h.disconnect('dsh', self.repo, out=self.quiet)
         self.assertFalse((skills / 'engram').exists())
 
+    def test_dsh_default_connect_copies_bundled_skills_only(self):
+        out = []
+        h.connect('dsh', self.repo, out=out.append)
+        skills = self.home / '.dsh' / 'skills'
+        self.assertTrue((skills / 'engram' / h.OWNED).exists())
+        self.assertFalse((skills / 'mine').exists())  # repo skill stays out by default
+        self.assertTrue(any('copied skill engram -> ' in m for m in out))
+        self.assertTrue(any('repo skills NOT copied' in m and '--repo-skills' in m for m in out))
+        self.assertFalse((self.home / '.dsh' / h.REPO_SKILLS).exists())
+        self.assertTrue(h.is_connected('dsh'))
+
+    def test_dsh_repo_skills_flag_copies_and_lists_repo_skills(self):
+        out = []
+        h.connect('dsh', self.repo, out=out.append, repo_skills=True)
+        skills = self.home / '.dsh' / 'skills'
+        self.assertTrue((skills / 'mine' / h.OWNED).exists())
+        self.assertTrue(any('copied skill mine -> ' in m for m in out))
+        self.assertTrue(any('repo skills copied' in m and '--repo-skills' in m for m in out))
+        self.assertFalse(any('NOT copied' in m for m in out))
+        # the opt-in is remembered, so a pull-driven refresh does not quietly drop them
+        write(self.repo / 'skills' / 'second' / 'SKILL.md', '---\nname: second\n---\n')
+        h.refresh_connected(self.repo)
+        self.assertTrue((skills / 'mine' / h.OWNED).exists())
+        self.assertTrue((skills / 'second' / h.OWNED).exists())
+
+    def test_dsh_default_refresh_skips_repo_skills(self):
+        h.connect('dsh', self.repo, out=self.quiet)
+        write(self.repo / 'skills' / 'later' / 'SKILL.md', '---\nname: later\n---\n')
+        h.refresh_connected(self.repo)
+        self.assertFalse((self.home / '.dsh' / 'skills' / 'later').exists())
+
+    def test_dsh_default_connect_removes_previously_copied_repo_skills(self):
+        h.connect('dsh', self.repo, out=self.quiet, repo_skills=True)
+        skills = self.home / '.dsh' / 'skills'
+        self.assertTrue((skills / 'mine').exists())
+        out = []
+        h.connect('dsh', self.repo, out=out.append)
+        self.assertFalse((skills / 'mine').exists())
+        self.assertTrue(any('remove repo skill mine' in m for m in out))
+
+    def test_dsh_connect_cli_flag_plumbing(self):
+        with mock.patch.object(cli, 'say', self.quiet):
+            self.assertEqual(cli.main(['--repo', str(self.repo), 'connect', 'dsh']), 0)
+        self.assertFalse((self.home / '.dsh' / 'skills' / 'mine').exists())
+        with mock.patch.object(cli, 'say', self.quiet):
+            self.assertEqual(cli.main(['--repo', str(self.repo), 'connect', 'dsh', '--repo-skills']), 0)
+        self.assertTrue((self.home / '.dsh' / 'skills' / 'mine' / h.OWNED).exists())
+
     def test_connect_reports_malformed_settings_instead_of_crashing(self):
         write(self.home / '.claude' / 'settings.json', '{"hooks": []}')
         out = []

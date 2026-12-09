@@ -10,6 +10,7 @@ from pathlib import Path
 BEGIN = '<!-- engram-sync:begin -->'
 END = '<!-- engram-sync:end -->'
 OWNED = '.engram-sync'  # marker file inside every skill dir this tool copied
+REPO_SKILLS = '.engram-repo-skills'  # harness-root marker: this harness opted into repo skills
 PKG_SKILLS = Path(__file__).parent / 'skills'
 
 
@@ -43,7 +44,11 @@ def registry():
         # line, and it has no session hooks: the 30-minute background sync is the
         # only pull/push trigger. ~/.dsh/skills is a scanned skill root.
         'dsh': {'name': 'DeepSeek Harness', 'bins': ['dsh'], 'root': h / '.dsh',
-                'skills': h / '.dsh' / 'skills', 'memory': h / '.dsh' / 'AGENTS.md'},
+                'skills': h / '.dsh' / 'skills', 'memory': h / '.dsh' / 'AGENTS.md',
+                # DSH prefers ~/.dsh/skills over the curated ~/.agents/skills, so a
+                # full repo-skill copy here shadows that curated set. Copy repo skills
+                # only when the user asks with --repo-skills.
+                'repo_skills_default': False},
     }
 
 
@@ -119,9 +124,21 @@ def has_block(path):
 
 # --- skills -------------------------------------------------------------------
 
-def skill_sources(repo):
+def skill_sources(repo, include_repo=True):
     # later roots win on a name clash; .claude/skills is the pre-package repo layout
-    roots = [PKG_SKILLS, Path(repo) / 'skills', Path(repo) / '.claude' / 'skills']
+    return _scan([PKG_SKILLS] + (repo_skill_roots(repo) if include_repo else []))
+
+
+def repo_skill_roots(repo):
+    return [Path(repo) / 'skills', Path(repo) / '.claude' / 'skills']
+
+
+def repo_skill_sources(repo):
+    """The memory repo's own skills, ignoring the bundled harness skills."""
+    return _scan(repo_skill_roots(repo))
+
+
+def _scan(roots):
     out = {}
     for root in roots:
         if root.is_dir():
@@ -131,10 +148,15 @@ def skill_sources(repo):
     return out
 
 
-def copy_skills(repo, dest_root, out=print, adopt=False):
-    """Copy skills as real dirs. Replaces a dir this tool did not create only when adopt is set."""
+def copy_skills(repo, dest_root, out=print, adopt=False, include_repo=True):
+    """Copy skills as real dirs. Replaces a dir this tool did not create only when adopt is set.
+
+    Returns the names copied, in ascending order. With include_repo false, managed
+    skills that only the memory repo provided are removed rather than re-copied.
+    """
     dest_root.mkdir(parents=True, exist_ok=True)
-    sources = skill_sources(repo)
+    sources = skill_sources(repo, include_repo)
+    copied = []
     for name, src in sources.items():
         dest = dest_root / name
         foreign = dest.is_symlink() or (dest.exists() and not (dest / OWNED).exists())
@@ -157,10 +179,16 @@ def copy_skills(repo, dest_root, out=print, adopt=False):
         elif dest.exists():
             rmtree(dest)
         os.replace(tmp, dest)
+        copied.append(name)
+    repo_only = set(repo_skill_sources(repo)) - set(sources) if not include_repo else set()
     for d in sorted(dest_root.iterdir()):
         if d.name not in sources and (d / OWNED).exists():
-            out('[engram] remove stale skill %s: no longer provided' % d.name)
+            if d.name in repo_only:
+                out('[engram] remove repo skill %s: not copied without --repo-skills' % d.name)
+            else:
+                out('[engram] remove stale skill %s: no longer provided' % d.name)
             rmtree(d)
+    return copied
 
 
 def remove_skills(dest_root):
@@ -252,9 +280,34 @@ def has_claude_hooks(spec):
 
 # --- connect / disconnect ---------------------------------------------------------
 
-def connect(hid, repo, out=print, adopt=False, skills_only=False):
+def repo_skills_opted_in(spec):
+    """True when this harness should receive the memory repo's own skills."""
+    if 'repo_skills_default' not in spec:
+        return True
+    return (spec['root'] / REPO_SKILLS).exists()
+
+
+def connect(hid, repo, out=print, adopt=False, skills_only=False, repo_skills=None):
     spec = registry()[hid]
-    copy_skills(repo, spec['skills'], out, adopt)
+    include_repo = spec.get('repo_skills_default', True) if repo_skills is None else repo_skills
+    copied = copy_skills(repo, spec['skills'], out, adopt, include_repo=include_repo)
+    if 'repo_skills_default' in spec:
+        marker = spec['root'] / REPO_SKILLS
+        if include_repo:
+            _write_text(marker, 'engram-sync: repo skills opted in with --repo-skills\n')
+        elif marker.exists():
+            marker.unlink()
+        # say exactly what was copied and where: DSH scans this root, so the user has to
+        # know which skills now win over another curated skill folder.
+        for name in copied:
+            out('[engram] copied skill %s -> %s' % (name, spec['skills'] / name))
+        repo_names = repo_skill_sources(repo)
+        if include_repo:
+            out('[engram] repo skills copied (--repo-skills): %d from %s'
+                % (sum(1 for name in copied if name in repo_names), Path(repo) / 'skills'))
+        else:
+            out('[engram] repo skills NOT copied: %d in %s; pass --repo-skills to copy them'
+                % (len(repo_names), Path(repo) / 'skills'))
     if skills_only:
         out('[engram] connected %s (skills only)' % spec['name'])
         return
@@ -288,4 +341,5 @@ def refresh_connected(repo):
     """Re-copy skills into every connected harness; called after each successful pull."""
     for hid, spec in registry().items():
         if (spec['skills'] / 'engram' / OWNED).exists():
-            copy_skills(repo, spec['skills'], out=lambda m: None)
+            copy_skills(repo, spec['skills'], out=lambda m: None,
+                        include_repo=repo_skills_opted_in(spec))
