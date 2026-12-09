@@ -343,6 +343,31 @@ class TestContract(Base):
         Sync(self.a, out=out.append).consolidate_nudge()
         self.assertIn('consolidat', '\n'.join(out))
 
+    def test_escalation_never_overwrites_an_unresolved_parked_branch(self):
+        park = self.tmp / 'park'
+        git(self.tmp, 'clone', '-q', str(self.origin), str(park))
+        self.ident(park)
+        git(park, 'checkout', '-q', '--orphan', 'parked')
+        git(park, 'rm', '-rq', '-f', '--cached', '.')
+        write(park / 'note.md', 'parked\n')
+        git(park, 'add', '-A')
+        git(park, 'commit', '-q', '-m', 'parked')
+        git(park, 'push', '-q', 'origin', 'HEAD:conflict/b')
+        parked_sha = git(park, 'rev-parse', 'HEAD')
+
+        write(self.a / 'projects' / 'q.md', 'v1\n')
+        self.sync(self.a, 'push', host='a')
+        self.sync(self.b, 'pull', host='b')
+        (self.a / 'projects' / 'q.md').unlink()
+        self.sync(self.a, 'push', host='a')
+        write(self.b / 'projects' / 'q.md', 'v2\n')
+        self.sync(self.b, 'push', host='b')
+
+        branches = git(self.origin, 'branch', '--list', 'conflict/*')
+        self.assertRegex(branches, r'conflict/b-\d{8}T\d{6}Z')
+        self.assertEqual(git(self.origin, 'rev-parse', 'conflict/b'), parked_sha)
+        self.assertIn('conflict/b-', (self.b / 'ALERT.md').read_text(encoding='utf-8'))
+
 
 class TestScan(unittest.TestCase):
     def scan(self, *lines):
@@ -474,6 +499,20 @@ class TestStatus(Base):
         with unittest.mock.patch.object(cli, 'say', out.append):
             cli.print_status(self.a)
         self.assertTrue(any(l.startswith('?') for l in out))
+
+    def test_status_offline_leaves_remote_state_alone(self):
+        from engram_sync import cli
+        self.sync(self.a, 'push', host='alpha')
+        git(self.a, 'push', '-q', 'origin', 'HEAD:conflict/alpha')
+        git(self.a, 'remote', 'set-url', 'origin', str(self.tmp / 'missing.git'))
+        before = self.state(self.a)
+        out = []
+        with unittest.mock.patch.object(cli, 'say', out.append):
+            rc = cli.main(['--repo', str(self.a), 'status', '--offline'])
+        self.assertEqual(rc, 0)
+        # a pull would have written err state; offline must not run one
+        self.assertEqual(self.state(self.a), before)
+        self.assertFalse(any('CONFLICT' in l for l in out))
 
 
 if __name__ == '__main__':

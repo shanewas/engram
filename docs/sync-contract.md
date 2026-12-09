@@ -88,7 +88,7 @@ The conf itself lives under `.engram/`, outside the allowlist, so changing what 
 
 Triggered when a rebase conflicts or a push is rejected — i.e. whenever this node holds commits it cannot get to `origin/main`.
 
-1. `git push --force origin HEAD:conflict/<host>` (guarded). This is a per-host scratch branch, always safe to force. **No local-only commit is ever stranded** — the work is on the hub even when main is blocked.
+1. Choose the scratch branch: `conflict/<host>` is reused only when `git ls-remote` shows it exists **and** it is an ancestor of HEAD (this node's own earlier parked commits, so the push fast-forwards). If it exists and is not an ancestor, an earlier ALERT was never consolidated: use `conflict/<host>-<UTC yyyymmddThhmmssZ>` so the older parked commits are never overwritten. If `ls-remote` itself fails, use the timestamped name (nothing can be verified). A reused branch is pushed with `--force-with-lease=refs/heads/<branch>:<remote sha>`; a new branch is pushed without force. **No local-only commit is ever stranded** — the work is on the hub even when main is blocked.
 2. Write `ALERT.md` stating: what failed, that `conflict/<host>` holds this node's commits, and that `consolidate` must merge and delete it. Every ALERT (this one and §7's) MUST open with a plain-language paragraph a non-technical reader can act on: nothing is lost, and the fix is saying "consolidate memory" (or, for §7, redact / mark the line). Technical detail follows below it.
 3. State = err.
 
@@ -140,7 +140,7 @@ The allowlist bounds *which files* sync; the scan catches a secret pasted *into*
 |---|---|---|
 | SessionStart | `engram sync pull`, synchronous, `timeout: 20` | Must finish before the session works; bounded so it can't wedge startup. |
 | SessionEnd | `engram sync push --detach`: the CLI re-launches itself as a detached process (new session on POSIX, `DETACHED_PROCESS` on Windows) and returns at once | SessionEnd hooks can be killed before a network push completes. Detaching makes truncation irrelevant: the hook returns instantly, the push outlives it. If it still dies, the next pull's drain step finishes the job. |
-| Scheduled (30 min) | `engram sync push`: Windows task `engram-sync` running `pythonw` (no console flash), crontab line tagged `# engram-sync` elsewhere | The real durability guarantee. Treat SessionEnd as best-effort. |
+| Scheduled (30 min) | `engram sync push`: Windows task `engram-sync` running `pythonw` (no console flash), crontab line tagged `# engram-sync` elsewhere | The real durability guarantee. Treat SessionEnd as best-effort. On Windows the task runs only while that user is logged on (no `/RU` or `/RL` is set), so a logged-off machine stalls until the next logon; cron keeps running. |
 
 ## 9. Known Claude Code behaviours designed around
 

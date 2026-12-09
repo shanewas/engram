@@ -118,8 +118,13 @@ def cmd_connect(a):
         say('[engram] no agent harness detected; name one: %s' % ', '.join(harnesses.registry()))
         return 1
     for h in hids:
-        harnesses.connect(h, a.repo, out=say, adopt=getattr(a, 'adopt', False),
-                          skills_only=getattr(a, 'skills_only', False))
+        try:
+            harnesses.connect(h, a.repo, out=say, adopt=getattr(a, 'adopt', False),
+                              skills_only=getattr(a, 'skills_only', False))
+        except ValueError as e:
+            # a malformed settings file is the user's, not ours: report, keep going
+            say('[engram] %s not connected: %s' % (harnesses.registry()[h]['name'], e))
+            return 1
     return 0
 
 
@@ -212,7 +217,7 @@ def ago(secs):
     return 'just now'
 
 
-def print_status(repo):
+def print_status(repo, offline=False):
     nodes = []
     for f in sorted((repo / NODES).glob('*.json')):
         try:
@@ -232,8 +237,11 @@ def print_status(repo):
         say('No node has reported yet. Each node reports on its next `engram sync push`.')
         return
     newest = max(vtuple(n.get('version')) for n in nodes)
-    rc, out = Sync(repo).git('ls-remote', '--heads', 'origin', 'conflict/*', remote=True)
-    parked = {l.rsplit('/', 1)[-1] for l in out.splitlines() if rc == 0 and '/conflict/' in l}
+    # --offline means strictly no network: no ls-remote, so parked branches are unknown.
+    parked = set()
+    if not offline:
+        rc, out = Sync(repo).git('ls-remote', '--heads', 'origin', 'conflict/*', remote=True)
+        parked = {l.rsplit('/', 1)[-1] for l in out.splitlines() if rc == 0 and '/conflict/' in l}
     me = host_name()
     say('%-22s %-20s %-8s %-10s %-8s %s' % ('NODE', 'OS', 'VERSION', 'LAST SYNC', 'BEHIND', 'NOTES'))
     for n in nodes:
@@ -262,6 +270,9 @@ def print_status(repo):
 
 
 def cmd_status(a):
+    if getattr(a, 'offline', False):
+        print_status(a.repo, offline=True)
+        return 0
     Sync(a.repo, out=lambda m: None, refresh_skills=harnesses.refresh_connected).run('pull')
     print_status(a.repo)
     return 0
@@ -335,7 +346,10 @@ def main(argv=None):
     s.set_defaults(fn=cmd_schedule)
 
     sub.add_parser('doctor', help='check repo, sync, schedule and harness health').set_defaults(fn=cmd_doctor)
-    sub.add_parser('status', help='show every node: version, last sync, unseen commits, problems').set_defaults(fn=cmd_status)
+    s = sub.add_parser('status', help='show every node: version, last sync, unseen commits, problems')
+    s.add_argument('--offline', action='store_true',
+                   help='read local state only: no pull, no network calls')
+    s.set_defaults(fn=cmd_status)
     sub.add_parser('upgrade', help='upgrade engram-sync from PyPI').set_defaults(fn=cmd_upgrade)
 
     a = p.parse_args(argv)

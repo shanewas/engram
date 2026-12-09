@@ -179,6 +179,27 @@ class HarnessTests(unittest.TestCase):
                          'user owned\n')
         self.assertTrue(any('stale-skill' in m for m in out))
 
+    def test_dsh_connects_skills_and_agents_md_without_hooks(self):
+        h.connect('dsh', self.repo, out=self.quiet)
+        skills = self.home / '.dsh' / 'skills'
+        self.assertTrue((skills / 'engram' / h.OWNED).exists())
+        md = (self.home / '.dsh' / 'AGENTS.md').read_text(encoding='utf-8')
+        self.assertIn(h.BEGIN, md)
+        block = md.split(h.BEGIN, 1)[1].split(h.END, 1)[0]
+        self.assertNotIn('@', block)  # AGENTS.md is loaded whole; no import line
+        self.assertFalse((self.home / '.dsh' / 'settings.json').exists())
+        self.assertTrue(h.is_connected('dsh'))
+        h.disconnect('dsh', self.repo, out=self.quiet)
+        self.assertFalse((skills / 'engram').exists())
+
+    def test_connect_reports_malformed_settings_instead_of_crashing(self):
+        write(self.home / '.claude' / 'settings.json', '{"hooks": []}')
+        out = []
+        with mock.patch.object(cli, 'say', out.append):
+            rc = cli.main(['--repo', str(self.repo), 'connect', 'claude'])
+        self.assertEqual(rc, 1)
+        self.assertTrue(any('not connected' in m for m in out))
+
     def test_refresh_updates_only_connected_harnesses(self):
         h.connect('antigravity', self.repo, out=self.quiet)
         write(self.repo / 'skills' / 'new' / 'SKILL.md', '---\nname: new\n---\n')
@@ -187,6 +208,7 @@ class HarnessTests(unittest.TestCase):
         self.assertFalse((self.home / '.codex').exists())
 
 
+@unittest.skipIf(os.name == 'nt', 'crontab is the POSIX scheduling path; Windows uses schtasks')
 class ScheduleTests(unittest.TestCase):
     def run_schedule(self, list_result):
         calls = []

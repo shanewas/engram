@@ -39,6 +39,11 @@ def registry():
                         'memory': h / '.gemini' / 'rules' / 'engram.md'},
         'muse': {'name': 'Muse', 'bins': ['muse'], 'root': h / '.config' / 'muse',
                  'skills': h / '.config' / 'muse' / 'skills', 'memory': None},
+        # DSH (DeepSeek Harness) loads ~/.dsh/AGENTS.md whole, so there is no @import
+        # line, and it has no session hooks: the 30-minute background sync is the
+        # only pull/push trigger. ~/.dsh/skills is a scanned skill root.
+        'dsh': {'name': 'DeepSeek Harness', 'bins': ['dsh'], 'root': h / '.dsh',
+                'skills': h / '.dsh' / 'skills', 'memory': h / '.dsh' / 'AGENTS.md'},
     }
 
 

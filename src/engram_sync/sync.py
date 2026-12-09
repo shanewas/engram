@@ -253,15 +253,43 @@ class Sync:
         first = next((l for l in output.splitlines() if l.strip()), '')
         self.out('[engram] memory did not sync (offline?): %s' % first)
 
+    def conflict_target(self):
+        """Pick a safe scratch branch for this node's unpushable commits.
+
+        Reusing ``conflict/<host>`` is only safe when that branch is an ancestor of
+        HEAD (i.e. it holds this node's own earlier parked commits, so the new push
+        fast-forwards over them). A parked branch from an unresolved earlier ALERT
+        is not an ancestor; overwriting it would drop commits that were never
+        consolidated, so a timestamped branch is used instead.
+        """
+        base = 'conflict/%s' % self.host
+        rc, out = self.git('ls-remote', '--heads', 'origin', base, remote=True)
+        if rc != 0:
+            return self.timestamped_branch(base), False
+        if not out.strip():
+            return base, False
+        remote_sha = out.split()[0]
+        rc, _ = self.git('fetch', '-q', 'origin', 'refs/heads/' + base, remote=True)
+        if rc == 0 and self.git('merge-base', '--is-ancestor', 'FETCH_HEAD', 'HEAD')[0] == 0:
+            return base, remote_sha
+        return self.timestamped_branch(base), False
+
+    def timestamped_branch(self, base):
+        return '%s-%s' % (base, datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ'))
+
     def escalate(self, reason):
-        branch = 'conflict/%s' % self.host
-        rc, out = self.git('push', '--force', 'origin', 'HEAD:' + branch, remote=True)
+        branch, lease = self.conflict_target()
+        args = ['push']
+        if lease:
+            args.append('--force-with-lease=refs/heads/%s:%s' % (branch, lease))
+        args += ['origin', 'HEAD:' + branch]
+        rc, out = self.git(*args, remote=True)
         if rc == 0:
             head = ("**Your memory could not sync — but nothing is lost.** This machine's\n"
                     'changes are parked safely on the hub. To fix it, open your agent and\n'
                     'say: "consolidate memory".\n')
             tail = ('This node has commit(s) that could not be merged into origin/main.\n'
-                    'They are safe: force-pushed to the scratch branch `%s` on origin.\n\n'
+                    'They are safe: pushed to the scratch branch `%s` on origin.\n\n'
                     'Action required: run the consolidate skill to merge `%s` into main, '
                     'then delete the branch.\n' % (branch, branch))
         else:

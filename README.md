@@ -24,6 +24,7 @@ Run `engram doctor` to check this machine is wired up, and `engram status` to se
 | OpenCode | `~/.config/opencode/skills` | `~/.config/opencode/AGENTS.md`, only if you already have one (otherwise OpenCode reads `~/.claude/CLAUDE.md`) | background sync |
 | Antigravity | `~/.gemini/config/skills` | `~/.gemini/rules/engram.md` | background sync |
 | Muse | `~/.config/muse/skills` | reads `~/.claude/CLAUDE.md` | background sync |
+| DSH (DeepSeek Harness) | `~/.dsh/skills` | `~/.dsh/AGENTS.md` | background sync (no session hooks yet) |
 
 Three skills ship with the package: `engram` (operate sync), `engram-remember` (save a fact to the right file) and `engram-consolidate` (weekly cleanup, conflict repair). Put your own skills in `skills/<name>/SKILL.md` (or `.claude/skills/<name>/SKILL.md`) inside the memory repo and every connected agent on every machine gets them on the next pull.
 
@@ -35,11 +36,11 @@ Instructions go between `<!-- engram-sync:begin -->` and `<!-- engram-sync:end -
 |---|---|
 | `engram init <repo>` | clone or seed the memory repo, connect agents, schedule sync |
 | `engram sync pull` / `push` | sync now; always exits 0 so it can never break an agent session |
-| `engram connect [agent …]` | connect all detected agents, or the named ones (`claude codex opencode antigravity muse`). `--adopt` takes over existing skill folders of the same name; `--skills-only` leaves instruction files and hooks to another tool such as a dotfiles manager |
+| `engram connect [agent …]` | connect all detected agents, or the named ones (`claude codex opencode antigravity muse dsh`). `--adopt` takes over existing skill folders of the same name; `--skills-only` leaves instruction files and hooks to another tool such as a dotfiles manager |
 | `engram disconnect [agent …]` | undo `connect` |
 | `engram schedule on` / `off` | the 30-minute background push |
 | `engram doctor` | health check: repo, remote, last sync, schedule, agents |
-| `engram status` | every machine on this memory repo: OS, engram version, last sync, memory commits it has not pulled yet, connected agents, and problems (stale, outdated, parked conflict, no background sync) |
+| `engram status` | every machine on this memory repo: OS, engram version, last sync, memory commits it has not pulled yet, connected agents, and problems (stale, outdated, parked conflict, no background sync). Add `--offline` to read local state only, with no pull and no network calls |
 | `engram upgrade` | `pip install --upgrade engram-sync` for the interpreter running engram |
 
 The memory repo defaults to `~/engram`. Use `--repo <path>` or `$ENGRAM_HOME` to put it elsewhere.
@@ -61,7 +62,8 @@ nodes/<host>.json one heartbeat per machine, written by sync, read by `engram st
 
 - Sync commits only the paths in `.engram/sync-paths.conf`. Anything else in the repo needs a manual commit.
 - Each push scans added lines for AWS, GitHub, Slack, OpenAI, Anthropic and Google keys, private keys, JWTs and `password=`-style strings. On a match nothing is committed and `ALERT.md` explains the fix. Mark a known false positive with `<!-- engram:not-a-secret -->` on that line.
-- When two machines can't merge (one deleted a file the other edited), the losing machine force-pushes its commits to `conflict/<host>` on your remote and writes `ALERT.md`. The next session sees the alert. Saying "consolidate memory" merges the branch back. No commit is ever left only on one machine.
+- When two machines can't merge (one deleted a file the other edited), the losing machine pushes its commits to a `conflict/<host>` scratch branch on your remote and writes `ALERT.md`. The next session sees the alert. Saying "consolidate memory" merges the branch back. No commit is ever left only on one machine.
+- If `conflict/<host>` already holds commits from an earlier alert that was never consolidated, the new push goes to a timestamped `conflict/<host>-<UTC>` branch instead of overwriting them.
 - Git never prompts. Every remote call runs with prompts and credential dialogs disabled and with stall timeouts, so a session never hangs on a password box.
 
 Full rules: [docs/sync-contract.md](docs/sync-contract.md).
@@ -69,6 +71,8 @@ Full rules: [docs/sync-contract.md](docs/sync-contract.md).
 ## Requirements
 
 Python 3.9+ and git on PATH. No other dependencies. Authenticate git to your remote the usual way (GitHub CLI, credential manager or SSH key) before `init`.
+
+On Windows the 30-minute sync is a Task Scheduler entry that runs only while that user is logged on; on Linux/macOS it is a crontab line. A logged-off or powered-off machine does not sync until it is back.
 
 ## Development
 
